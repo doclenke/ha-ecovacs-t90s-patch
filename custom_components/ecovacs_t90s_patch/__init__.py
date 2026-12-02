@@ -163,7 +163,7 @@ def _apply_job_end_fix() -> str:
     a filled stopReason ("0-0-0" after a finished job, "7-2-0" after a stop from
     the app); while cleaning, stopReason is empty. deebot-client only turns
     onStats into a StatsEvent, so the "last job" event entity never fires. Also
-    notify a ReportStatsEvent when stopReason is set.
+    notify a ReportStatsEvent when a job that was seen running gets a stopReason.
     """
     from deebot_client.events import ReportStatsEvent
     from deebot_client.messages.json.stats import OnStats
@@ -172,11 +172,21 @@ def _apply_job_end_fix() -> str:
         return "already"
 
     original = OnStats.__dict__["_handle_body_data_dict"].__func__
+    # Jobs seen running (empty stopReason). When a new job starts, the T90S first
+    # repeats the end of the previous job (old cid, filled stopReason); only
+    # report the end of a job that was seen running, so that repeat is ignored.
+    running: set[str] = set()
 
     def _handle_body_data_dict(cls, event_bus, data):  # noqa: ANN001, ANN202
         result = original(cls, event_bus, data)
-        stop_reason = data.get("stopReason") if isinstance(data, dict) else None
-        if isinstance(stop_reason, str) and stop_reason and data.get("cid"):
+        if not isinstance(data, dict) or not data.get("cid"):
+            return result
+        cid = str(data["cid"])
+        stop_reason = data.get("stopReason")
+        if stop_reason == "":
+            running.add(cid)
+        elif isinstance(stop_reason, str) and stop_reason and cid in running:
+            running.discard(cid)
             event_bus.notify(
                 ReportStatsEvent(
                     area=data.get("area"),
