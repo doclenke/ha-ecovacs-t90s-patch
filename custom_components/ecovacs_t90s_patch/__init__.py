@@ -39,17 +39,44 @@ def _official_support_available() -> bool:
     return True
 
 
+def _room_clean_command():  # noqa: ANN202 - types live in deebot_client
+    """Return a CleanAreaV2 variant that cleans rooms the way the Ecovacs app does.
+
+    Home Assistant cleans rooms with CleanMode.SPOT_AREA. The T90S rejects
+    clean_V2 type "spotArea" with error 20011 ("unknown type"); the app sends
+    type "freeClean" with value "<cleanings>,<room id>[,<room id>...]" instead
+    (verified on the device: value "1,6" cleans room 6 once).
+    """
+    from deebot_client.commands.json.clean import CleanAreaV2
+    from deebot_client.models import CleanMode
+
+    class CleanAreaFreeClean(CleanAreaV2):
+        """Clean area command using freeClean for rooms."""
+
+        def __init__(
+            self, mode: CleanMode, area: list[int | float] | str, cleanings: int = 1
+        ) -> None:
+            if isinstance(area, str):
+                # vacuum.send_command spot_area passes the rooms as a string
+                area = [a.strip() for a in area.split(",") if a.strip()]
+            if mode == CleanMode.SPOT_AREA:
+                mode = CleanMode.FREE_CLEAN
+            super().__init__(mode, area, cleanings)
+
+    return CleanAreaFreeClean
+
+
 def _build_device_info():  # noqa: ANN202 - types live in deebot_client
     """Build the T90S device info: T90 PRO OMNI capabilities with V2 clean commands."""
     from deebot_client.capabilities import CapabilityCleanAction
-    from deebot_client.commands.json.clean import CleanAreaV2, CleanV2
+    from deebot_client.commands.json.clean import CleanV2
 
     base = importlib.import_module(f"deebot_client.hardware.{BASE_CLASS}")
     info = base.get_device_info()
     caps = info.capabilities
     clean = dataclasses.replace(
         caps.clean,
-        action=CapabilityCleanAction(command=CleanV2, area=CleanAreaV2),
+        action=CapabilityCleanAction(command=CleanV2, area=_room_clean_command()),
     )
     return dataclasses.replace(
         info, capabilities=dataclasses.replace(caps, clean=clean)
