@@ -144,6 +144,56 @@ def _apply_map_fix() -> str:
     return "patched"
 
 
+def _job_status(stop_reason: str):  # noqa: ANN202 - types live in deebot_client
+    """Map the T90S stopReason ("0-0-0", "7-2-0", ...) to a CleanJobStatus."""
+    from deebot_client.events import CleanJobStatus
+
+    first = stop_reason.split("-", 1)[0].strip()
+    if first == "0":
+        return CleanJobStatus.FINISHED
+    if first == "7":
+        return CleanJobStatus.MANUALLY_STOPPED
+    return CleanJobStatus.FINISHED_WITH_WARNINGS
+
+
+def _apply_job_end_fix() -> str:
+    """Report the end of a clean job.
+
+    The T90S never sends reportStats. It reports the end of a job in onStats with
+    a filled stopReason ("0-0-0" after a finished job, "7-2-0" after a stop from
+    the app); while cleaning, stopReason is empty. deebot-client only turns
+    onStats into a StatsEvent, so the "last job" event entity never fires. Also
+    notify a ReportStatsEvent when stopReason is set.
+    """
+    from deebot_client.events import ReportStatsEvent
+    from deebot_client.messages.json.stats import OnStats
+
+    if getattr(OnStats, "_t90s_job_end", False):
+        return "already"
+
+    original = OnStats.__dict__["_handle_body_data_dict"].__func__
+
+    def _handle_body_data_dict(cls, event_bus, data):  # noqa: ANN001, ANN202
+        result = original(cls, event_bus, data)
+        stop_reason = data.get("stopReason") if isinstance(data, dict) else None
+        if isinstance(stop_reason, str) and stop_reason and data.get("cid"):
+            event_bus.notify(
+                ReportStatsEvent(
+                    area=data.get("area"),
+                    time=data.get("time"),
+                    type=data.get("type"),
+                    cleaning_id=str(data["cid"]),
+                    status=_job_status(stop_reason),
+                    content=[],
+                )
+            )
+        return result
+
+    OnStats._handle_body_data_dict = classmethod(_handle_body_data_dict)  # noqa: SLF001
+    OnStats._t90s_job_end = True  # noqa: SLF001
+    return "patched"
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the patch."""
     try:
@@ -153,6 +203,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         map_fix = "failed"
     if map_fix == "patched":
         _LOGGER.warning("Map outlines with outlineVer 2 are now accepted (temporary patch)")
+    try:
+        job_fix = await hass.async_add_executor_job(_apply_job_end_fix)
+    except Exception:
+        _LOGGER.exception("Could not patch the job end handling of deebot-client")
+        job_fix = "failed"
+    if job_fix == "patched":
+        _LOGGER.warning("Job end from onStats is now reported (temporary patch)")
 
     if await hass.async_add_executor_job(_official_support_available):
         if map_fix != "native":

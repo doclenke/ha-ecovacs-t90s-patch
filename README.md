@@ -21,6 +21,19 @@ everything else, so the map image entity never gets an image (HTTP 500 on the im
 The patch treats version 2 like version 1. It checks first whether the installed library
 already accepts version 2 and then leaves it alone.
 
+Since 0.3.0 it also fixes two things the T90S does differently from the T90:
+
+- **Room cleaning.** Home Assistant cleans rooms with clean_V2 type `spotArea`, which the
+  T90S rejects (error 20011, "unknown type"). The patch sends type `freeClean` with value
+  `<cleanings>,<room id>[,<room id>…]`, the way the Ecovacs app does. Room cleaning through
+  `vacuum.clean_area` on the Ecovacs entity then works.
+- **End of a job.** The T90S never sends `reportStats`; it reports the end of a job in
+  `onStats` with a filled `stopReason` (`0-0-0` finished, `7-2-0` stopped from the app). The
+  patch turns that into the job report, so the "Last job" event entity fires.
+
+The work mode select (vacuum / vacuum and mop / mop after vacuum) already exists in the
+integration but is disabled by default; enable it in the entity settings.
+
 ## Install
 
 1. Add this repository to HACS / the Marketplace as a custom repository (category *Integration*) and download it.
@@ -38,5 +51,6 @@ fixing the map. Then delete the integration entry, uninstall it in HACS / the Ma
 
 - Uses internal registries of `deebot-client`; a library update may break the patch. It
   then logs an error and does nothing.
-- Room cleaning through `vacuum.clean_area` reportedly fails on this model (error 20011),
-  see the upstream PR.
+- The room and job-end fixes only apply while the patch registers the device class. Once
+  deebot-client supports 298z64 natively, they are not applied.
+- Stop reasons other than `0-…` and `7-…` are reported as "finished with warnings".
